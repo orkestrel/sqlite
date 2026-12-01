@@ -2,7 +2,12 @@
 // `src:server` test project.
 
 import type { SQLiteDatabaseInterface } from '@src/server'
+import type { Matrix, MatrixCase, StateScenario, StateTransition } from '@orkestrel/test'
+import { resolveRoot } from '@orkestrel/test'
+import { createScratch, readMatrix } from '@orkestrel/test/server'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { fileURLToPath } from 'node:url'
 import { createSQLiteDatabase, isSQLiteError } from '@src/server'
 
 /** Creates a connected in-memory database with an empty users table. */
@@ -211,5 +216,567 @@ export function captureNativeBusyError(path: string): unknown {
 		contender.close()
 		holder.exec('ROLLBACK')
 		holder.close()
+	}
+}
+
+/** Names the observable lifecycle states of a `SQLiteDatabase` connection. */
+export type SQLiteLifecycleState = 'disconnected' | 'connected' | 'transacting'
+
+/** Names the database, transaction, savepoint, and error-path events driven in the matrix. */
+export type SQLiteLifecycleEvent =
+	| 'connect'
+	| 'close'
+	| 'begin'
+	| 'commit'
+	| 'rollback'
+	| 'transactCommit'
+	| 'transactThrow'
+	| 'transactAsync'
+	| 'savepointCommit'
+	| 'savepointRollback'
+	| 'constraintError'
+	| 'invalidPragma'
+	| 'busyError'
+	| 'executeWrite'
+
+/** Names the observable outcome code produced by a `SQLiteDatabase` matrix event. */
+export type SQLiteMatrixResult =
+	| 'ok'
+	| 'CLOSED'
+	| 'UNKNOWN'
+	| 'INVALID'
+	| 'CONSTRAINT'
+	| 'BUSY'
+	| 'scopeError'
+
+/** Describes one concrete `(from, event, storage)` execution against `SQLiteDatabase`. */
+export interface SQLiteCaseSpec {
+	readonly label: string
+	readonly from: SQLiteLifecycleState
+	readonly event: SQLiteLifecycleEvent
+	readonly storage: 'memory' | 'file'
+}
+
+/** Holds a real `SQLiteDatabase` instance and optional lock holder for a `StateScenario`. */
+export interface SQLiteScenarioContext {
+	readonly db: SQLiteDatabaseInterface
+	readonly path: string
+	readonly destroy: () => void
+}
+
+/** Lists all declared `SQLiteDatabase` lifecycle states in catalog order. */
+export const SQLITE_MATRIX_STATES: readonly SQLiteLifecycleState[] = Object.freeze([
+	'disconnected',
+	'connected',
+	'transacting',
+])
+
+/** Lists all declared `SQLiteDatabase` matrix events in catalog order. */
+export const SQLITE_MATRIX_EVENTS: readonly SQLiteLifecycleEvent[] = Object.freeze([
+	'connect',
+	'close',
+	'begin',
+	'commit',
+	'rollback',
+	'transactCommit',
+	'transactThrow',
+	'transactAsync',
+	'savepointCommit',
+	'savepointRollback',
+	'constraintError',
+	'invalidPragma',
+	'busyError',
+	'executeWrite',
+])
+
+/** Lists initial `SQLiteDatabase` lifecycle states for reachability analysis. */
+export const SQLITE_MATRIX_INITIAL: readonly SQLiteLifecycleState[] = Object.freeze([
+	'disconnected',
+])
+
+/** Lists prose concepts in `why` cells and the condition columns that ground them. */
+export const SQLITE_MATRIX_SPOKEN: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bdisconnected\b/iu, ['from', 'event']],
+	[/\btransact(?:ing|ion)?\b/iu, ['from', 'event']],
+	[/\bsavepoint\b/iu, ['event']],
+	[/\bpragma\b/iu, ['event']],
+	[/\bconstraint\b/iu, ['event']],
+	[/\bbusy\b/iu, ['event']],
+	[/\bclose\b/iu, ['event']],
+])
+
+/** Lists all `(from, event)` cases plus file-backed executions across real `node:sqlite`. */
+export const SQLITE_CASE_SPECS: readonly SQLiteCaseSpec[] = Object.freeze([
+	...SQLITE_MATRIX_STATES.flatMap((from) =>
+		SQLITE_MATRIX_EVENTS.map((event): SQLiteCaseSpec => ({
+			label: `${from} + ${event} (${event === 'busyError' ? 'file' : 'memory'})`,
+			from,
+			event,
+			storage: event === 'busyError' ? 'file' : 'memory',
+		})),
+	),
+	{
+		label: 'connected + begin (file)',
+		from: 'connected',
+		event: 'begin',
+		storage: 'file',
+	},
+	{
+		label: 'transacting + savepointCommit (file)',
+		from: 'transacting',
+		event: 'savepointCommit',
+		storage: 'file',
+	},
+	{
+		label: 'transacting + savepointRollback (file)',
+		from: 'transacting',
+		event: 'savepointRollback',
+		storage: 'file',
+	},
+	{
+		label: 'transacting + commit (file)',
+		from: 'transacting',
+		event: 'commit',
+		storage: 'file',
+	},
+	{
+		label: 'transacting + rollback (file)',
+		from: 'transacting',
+		event: 'rollback',
+		storage: 'file',
+	},
+	{
+		label: 'transacting + close (file)',
+		from: 'transacting',
+		event: 'close',
+		storage: 'file',
+	},
+])
+
+/** Resolves the absolute directory containing the package's Markdown decision matrices. */
+export function resolveSQLiteMatrixDirectory(): string {
+	const root = fileURLToPath(resolveRoot(import.meta))
+	return join(root, 'tests', 'fixtures', 'matrices')
+}
+
+/** Reads and parses the `sqlite` Markdown decision matrix from `tests/fixtures/matrices/`. */
+export function readSQLiteMatrix(): Matrix {
+	return readMatrix(resolveSQLiteMatrixDirectory(), 'sqlite')
+}
+
+/** Opens and seeds a real `SQLiteDatabase` in the requested lifecycle state. */
+export function arrangeSQLiteDatabase(
+	db: SQLiteDatabaseInterface,
+	from: SQLiteLifecycleState,
+	seed: boolean,
+): void {
+	if (from === 'disconnected') return
+	db.connect()
+	if (seed) {
+		db.execute('CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY)')
+		db.prepare('INSERT OR IGNORE INTO items VALUES (?)').execute(['seed'])
+	}
+	if (from === 'transacting') {
+		db.begin()
+	}
+}
+
+/** Derives the observable lifecycle state of a `SQLiteDatabase` from its public getters. */
+export function readSQLiteLifecycleState(db: SQLiteDatabaseInterface): SQLiteLifecycleState {
+	if (!db.connected) return 'disconnected'
+	return db.transacting ? 'transacting' : 'connected'
+}
+
+/** Executes one matrix event against a real `SQLiteDatabase` and returns its outcome label. */
+export function applySQLiteMatrixEvent(
+	db: SQLiteDatabaseInterface,
+	event: SQLiteLifecycleEvent,
+	path: string,
+): SQLiteMatrixResult {
+	const scopeSentinel = new Error('scope aborted')
+	const holder = event === 'busyError' && db.connected ? lockDatabase(path) : undefined
+	try {
+		if (event === 'connect') {
+			db.connect()
+			return 'ok'
+		}
+		if (event === 'close') {
+			db.close()
+			return 'ok'
+		}
+		if (event === 'begin') {
+			db.begin()
+			return 'ok'
+		}
+		if (event === 'commit') {
+			db.commit()
+			return 'ok'
+		}
+		if (event === 'rollback') {
+			db.rollback()
+			return 'ok'
+		}
+		if (event === 'transactCommit') {
+			db.transact(() => {
+				db.prepare('INSERT INTO items VALUES (?)').execute(['tx-ok'])
+			})
+			return 'ok'
+		}
+		if (event === 'transactThrow') {
+			db.transact(() => {
+				db.prepare('INSERT INTO items VALUES (?)').execute(['tx-throw'])
+				throw scopeSentinel
+			})
+			return 'ok'
+		}
+		if (event === 'transactAsync') {
+			db.transact(async () => {
+				await Promise.resolve()
+			})
+			return 'ok'
+		}
+		if (event === 'savepointCommit') {
+			db.execute('SAVEPOINT sp1')
+			db.prepare('INSERT INTO items VALUES (?)').execute(['sp-commit'])
+			db.execute('RELEASE sp1')
+			return 'ok'
+		}
+		if (event === 'savepointRollback') {
+			db.execute('SAVEPOINT sp1')
+			db.prepare('INSERT INTO items VALUES (?)').execute(['sp-rollback'])
+			db.execute('ROLLBACK TO sp1')
+			db.execute('RELEASE sp1')
+			return 'ok'
+		}
+		if (event === 'constraintError') {
+			db.prepare('INSERT INTO items VALUES (?)').execute(['seed'])
+			return 'ok'
+		}
+		if (event === 'invalidPragma') {
+			db.pragma('bad;name')
+			return 'ok'
+		}
+		if (event === 'busyError') {
+			db.execute('INSERT INTO t VALUES (2)')
+			return 'ok'
+		}
+		db.prepare('INSERT INTO items VALUES (?)').execute(['write-ok'])
+		return 'ok'
+	} catch (error) {
+		if (error === scopeSentinel) return 'scopeError'
+		if (isSQLiteError(error)) return error.code
+		throw error
+	} finally {
+		if (holder !== undefined) {
+			holder.exec('ROLLBACK')
+			holder.close()
+		}
+	}
+}
+
+/** Measures one real `MatrixCase` by executing a `SQLiteCaseSpec` against `node:sqlite`. */
+export function observeSQLiteCase(spec: SQLiteCaseSpec, scratchPath: string): MatrixCase {
+	const filePath = join(
+		scratchPath,
+		`${spec.from}-${spec.event}-${spec.storage}.db`.replaceAll(/[^a-zA-Z0-9._-]/gu, '_'),
+	)
+	const targetPath = spec.storage === 'file' ? filePath : ':memory:'
+	const db = createSQLiteDatabase({ path: targetPath, timeout: 10 })
+	arrangeSQLiteDatabase(db, spec.from, spec.event !== 'busyError')
+	const result = applySQLiteMatrixEvent(db, spec.event, filePath)
+	const to = readSQLiteLifecycleState(db)
+	const connected = db.connected ? 'yes' : 'no'
+	const transacting = db.transacting ? 'yes' : 'no'
+	db.close()
+
+	return {
+		label: spec.label,
+		subject: { from: spec.from, event: spec.event },
+		observed: { to, connected, transacting, result },
+	}
+}
+
+/** Runs all `SQLITE_CASE_SPECS` against real `:memory:` and scratch file databases. */
+export function collectSQLiteCases(): readonly MatrixCase[] {
+	const scratch = createScratch({ prefix: 'sqlite-matrix-cases-' })
+	try {
+		return SQLITE_CASE_SPECS.map((spec) => observeSQLiteCase(spec, scratch.path))
+	} finally {
+		scratch.destroy()
+	}
+}
+
+/** Creates a fresh scratch-backed `SQLiteScenarioContext` for `executeScenarios`. */
+export function createSQLiteScenarioContext(
+	scenario: StateScenario<SQLiteLifecycleState, SQLiteLifecycleEvent, SQLiteScenarioContext>,
+): SQLiteScenarioContext {
+	const scratch = createScratch({ prefix: 'sqlite-scenario-' })
+	const useFile =
+		scenario.transition.name.includes('file') || scenario.transition.event === 'busyError'
+	const path = useFile ? join(scratch.path, 'scenario.db') : ':memory:'
+	const db = createSQLiteDatabase({ path, timeout: 10 })
+	return {
+		db,
+		path,
+		destroy: () => {
+			db.close()
+			scratch.destroy()
+		},
+	}
+}
+
+/** Builds sequential `StateScenario` rows verifying `SQLiteDatabase` lifecycle and savepoint semantics. */
+export function buildSQLiteScenarios(): ReadonlyArray<
+	StateScenario<SQLiteLifecycleState, SQLiteLifecycleEvent, SQLiteScenarioContext>
+> {
+	const specs: ReadonlyArray<{
+		readonly transition: StateTransition<SQLiteLifecycleState, SQLiteLifecycleEvent>
+		readonly expectedResult: SQLiteMatrixResult
+	}> = [
+		{
+			transition: {
+				name: 'disconnected connects to connected',
+				from: 'disconnected',
+				event: 'connect',
+				to: 'connected',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'disconnected file connects to connected',
+				from: 'disconnected',
+				event: 'connect',
+				to: 'connected',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'disconnected refuses begin with CLOSED',
+				from: 'disconnected',
+				event: 'begin',
+				to: 'disconnected',
+			},
+			expectedResult: 'CLOSED',
+		},
+		{
+			transition: {
+				name: 'connected begins into transacting',
+				from: 'connected',
+				event: 'begin',
+				to: 'transacting',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'transacting commits back to connected',
+				from: 'transacting',
+				event: 'commit',
+				to: 'connected',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'transacting rolls back to connected',
+				from: 'transacting',
+				event: 'rollback',
+				to: 'connected',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'transacting file savepointCommit keeps outer transaction',
+				from: 'transacting',
+				event: 'savepointCommit',
+				to: 'transacting',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'transacting file savepointRollback keeps outer transaction',
+				from: 'transacting',
+				event: 'savepointRollback',
+				to: 'transacting',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'transacting rejects nested begin with UNKNOWN',
+				from: 'transacting',
+				event: 'begin',
+				to: 'transacting',
+			},
+			expectedResult: 'UNKNOWN',
+		},
+		{
+			transition: {
+				name: 'transacting closes directly to disconnected',
+				from: 'transacting',
+				event: 'close',
+				to: 'disconnected',
+			},
+			expectedResult: 'ok',
+		},
+		{
+			transition: {
+				name: 'connected surfaces CONSTRAINT and stays connected',
+				from: 'connected',
+				event: 'constraintError',
+				to: 'connected',
+			},
+			expectedResult: 'CONSTRAINT',
+		},
+		{
+			transition: {
+				name: 'connected surfaces BUSY on locked file and stays connected',
+				from: 'connected',
+				event: 'busyError',
+				to: 'connected',
+			},
+			expectedResult: 'BUSY',
+		},
+		{
+			transition: {
+				name: 'connected rejects async transact with INVALID',
+				from: 'connected',
+				event: 'transactAsync',
+				to: 'connected',
+			},
+			expectedResult: 'INVALID',
+		},
+	]
+
+	return specs.map(({ transition, expectedResult }) => ({
+		transition,
+		arrange: (context, state) => {
+			arrangeSQLiteDatabase(context.db, state, transition.event !== 'busyError')
+		},
+		act: (context, event) => {
+			const result = applySQLiteMatrixEvent(context.db, event, context.path)
+			if (result !== expectedResult) {
+				context.destroy()
+				throw new Error(`Expected result ${expectedResult} but observed ${result}`)
+			}
+		},
+		assert: (context, expected) => {
+			const observed = readSQLiteLifecycleState(context.db)
+			if (observed === 'transacting' && transition.event === 'savepointCommit') {
+				const row = context.db.prepare('SELECT id FROM items WHERE id = ?').get(['sp-commit'])
+				if (row?.['id'] !== 'sp-commit') {
+					context.destroy()
+					throw new Error('Expected savepointCommit row to be visible inside transaction')
+				}
+			}
+			if (observed === 'transacting' && transition.event === 'savepointRollback') {
+				const rolled = context.db.prepare('SELECT id FROM items WHERE id = ?').get(['sp-rollback'])
+				const seeded = context.db.prepare('SELECT id FROM items WHERE id = ?').get(['seed'])
+				if (rolled !== undefined || seeded?.['id'] !== 'seed') {
+					context.destroy()
+					throw new Error('Expected savepointRollback to discard inner row and keep outer row')
+				}
+			}
+			context.destroy()
+			if (observed !== expected) {
+				throw new Error(`Expected state ${expected} but observed ${observed}`)
+			}
+		},
+	}))
+}
+
+/** Produces planted negative-control matrices for each matrix scanner family. */
+export function buildSQLiteNegativeControls(matrix: Matrix): {
+	readonly conflict: Matrix
+	readonly missingTransition: Matrix
+	readonly unreachable: Matrix
+	readonly sink: Matrix
+	readonly ungroundedProse: Matrix
+	readonly droppedRow: Matrix
+} {
+	const firstRow = matrix.rows[0]
+	const lastRow = matrix.rows[matrix.rows.length - 1]
+	if (firstRow === undefined || lastRow === undefined) {
+		throw new Error('SQLite matrix must contain rows to build negative controls')
+	}
+
+	const conflict: Matrix = {
+		...matrix,
+		rows: [
+			...matrix.rows,
+			{
+				...firstRow,
+				id: 'sqlite-999',
+				outcomes: firstRow.outcomes.map((outcome) =>
+					outcome.key === 'to' ? { key: 'to', value: 'disconnected' } : outcome,
+				),
+				why: 'Planted conflict control.',
+			},
+		],
+	}
+
+	const missingTransition: Matrix = {
+		...matrix,
+		rows: matrix.rows.filter((row) => row.id !== 'sqlite-17'),
+	}
+
+	const unreachable: Matrix = {
+		...matrix,
+		rows: matrix.rows.map((row) =>
+			row.id === 'sqlite-17'
+				? {
+						...row,
+						outcomes: row.outcomes.map((outcome) =>
+							outcome.key === 'to' ? { key: 'to', value: 'connected' } : outcome,
+						),
+					}
+				: row,
+		),
+	}
+
+	const sink: Matrix = {
+		...matrix,
+		rows: matrix.rows.map((row) =>
+			row.checks.some((check) => check.field === 'from' && check.value === 'transacting')
+				? {
+						...row,
+						outcomes: row.outcomes.map((outcome) =>
+							outcome.key === 'to' ? { key: 'to', value: 'transacting' } : outcome,
+						),
+					}
+				: row,
+		),
+	}
+
+	const ungroundedProse: Matrix = {
+		...matrix,
+		rows: [
+			...matrix.rows.slice(0, -1),
+			{
+				...lastRow,
+				checks: [{ field: 'from', comparison: 'equals', value: 'transacting' }],
+				why: 'Savepoint executes without checking event.',
+			},
+		],
+	}
+
+	const droppedRow: Matrix = {
+		...matrix,
+		rows: matrix.rows.slice(0, -1),
+	}
+
+	return {
+		conflict,
+		missingTransition,
+		unreachable,
+		sink,
+		ungroundedProse,
+		droppedRow,
 	}
 }

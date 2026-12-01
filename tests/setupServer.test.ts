@@ -4,10 +4,25 @@ import { createScratch } from '@orkestrel/test/server'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
+	applySQLiteMatrixEvent,
+	arrangeSQLiteDatabase,
+	buildSQLiteNegativeControls,
+	buildSQLiteScenarios,
 	captureNativeBusyError,
 	captureNativeConstraintError,
+	collectSQLiteCases,
+	createSQLiteScenarioContext,
 	lockDatabase,
+	observeSQLiteCase,
+	readSQLiteLifecycleState,
+	readSQLiteMatrix,
+	resolveSQLiteMatrixDirectory,
 	seedUsers,
+	SQLITE_CASE_SPECS,
+	SQLITE_MATRIX_EVENTS,
+	SQLITE_MATRIX_INITIAL,
+	SQLITE_MATRIX_SPOKEN,
+	SQLITE_MATRIX_STATES,
 	sqliteErrorCode,
 } from './setupServer.js'
 
@@ -108,6 +123,77 @@ describe('setupServer', () => {
 			expect(sqliteErrorCode(() => writer.execute('INSERT INTO t VALUES (3)'))).toBe('NO_THROW')
 			expect(writer.prepare('SELECT COUNT(*) AS n FROM t').get()).toEqual({ n: 1 })
 			writer.close()
+		})
+	})
+
+	describe('sqlite matrix setup helpers', () => {
+		it('resolves the matrices directory and reads the sqlite matrix', () => {
+			const directory = resolveSQLiteMatrixDirectory()
+			const matrix = readSQLiteMatrix()
+
+			expect(directory.replaceAll('\\', '/')).toContain('tests/fixtures/matrices')
+			expect(matrix.scope).toBe('sqlite')
+			expect(matrix.rows).toHaveLength(42)
+			expect(matrix.findings).toEqual([])
+		})
+
+		it('exports complete state, event, initial, and spoken catalogs', () => {
+			expect(SQLITE_MATRIX_STATES).toEqual(['disconnected', 'connected', 'transacting'])
+			expect(SQLITE_MATRIX_EVENTS).toHaveLength(14)
+			expect(SQLITE_MATRIX_INITIAL).toEqual(['disconnected'])
+			expect(SQLITE_MATRIX_SPOKEN.length).toBeGreaterThan(0)
+		})
+
+		it('arranges, transitions, and observes real SQLite lifecycle states', () => {
+			const db = createSQLiteDatabase()
+			expect(readSQLiteLifecycleState(db)).toBe('disconnected')
+
+			arrangeSQLiteDatabase(db, 'transacting', true)
+			expect(readSQLiteLifecycleState(db)).toBe('transacting')
+			expect(applySQLiteMatrixEvent(db, 'commit', ':memory:')).toBe('ok')
+			expect(readSQLiteLifecycleState(db)).toBe('connected')
+			db.close()
+		})
+
+		it('observes a single case and collects the full SQLite case corpus', () => {
+			const first = SQLITE_CASE_SPECS[0]
+			if (first === undefined) throw new Error('Expected at least one SQLite case spec')
+			const single = observeSQLiteCase(first, scratch.path)
+			expect(single.observed).toEqual({
+				to: 'connected',
+				connected: 'yes',
+				transacting: 'no',
+				result: 'ok',
+			})
+
+			const cases = collectSQLiteCases()
+			expect(cases).toHaveLength(SQLITE_CASE_SPECS.length)
+		})
+
+		it('builds sequential scenarios and contexts that clean up scratch resources', async () => {
+			const scenarios = buildSQLiteScenarios()
+			expect(scenarios.length).toBeGreaterThan(0)
+			const savepointScenario = scenarios.find(
+				(entry) => entry.transition.event === 'savepointCommit',
+			)
+			if (savepointScenario === undefined) throw new Error('Expected a savepointCommit scenario')
+
+			const context = createSQLiteScenarioContext(savepointScenario)
+			await savepointScenario.arrange(context, savepointScenario.transition.from)
+			await savepointScenario.act(context, savepointScenario.transition.event)
+			await savepointScenario.assert(context, savepointScenario.transition.to)
+		})
+
+		it('builds planted negative-control matrices from the parsed sqlite matrix', () => {
+			const matrix = readSQLiteMatrix()
+			const controls = buildSQLiteNegativeControls(matrix)
+
+			expect(controls.conflict.rows.length).toBe(matrix.rows.length + 1)
+			expect(controls.missingTransition.rows.length).toBe(matrix.rows.length - 1)
+			expect(controls.unreachable.rows.length).toBe(matrix.rows.length)
+			expect(controls.sink.rows.length).toBe(matrix.rows.length)
+			expect(controls.ungroundedProse.rows.length).toBe(matrix.rows.length)
+			expect(controls.droppedRow.rows.length).toBe(matrix.rows.length - 1)
 		})
 	})
 })
