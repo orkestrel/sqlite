@@ -49,21 +49,21 @@ describe('SQLiteStatement — parameter binding', () => {
 })
 
 describe('SQLiteStatement — get / all / iterate', () => {
-	it('get returns the first row, or undefined on a miss', () => {
+	it('returns the first row on get, or undefined on a miss', () => {
 		using db = createTestDatabase()
 		seedUsers(db)
 		expect(db.prepare('SELECT id FROM users WHERE id = ?').get(['u1'])).toEqual({ id: 'u1' })
 		expect(db.prepare('SELECT id FROM users WHERE id = ?').get(['nope'])).toBeUndefined()
 	})
 
-	it('all returns every matching row', () => {
+	it('returns every matching row from all', () => {
 		using db = createTestDatabase()
 		seedUsers(db)
 		const rows = db.prepare('SELECT id FROM users ORDER BY id').all()
 		expect(rows).toEqual([{ id: 'u1' }, { id: 'u2' }, { id: 'u3' }])
 	})
 
-	it('iterate yields rows lazily', () => {
+	it('yields rows lazily from iterate', () => {
 		using db = createTestDatabase()
 		seedUsers(db)
 		const iterator = db.prepare('SELECT id FROM users ORDER BY id').iterate()

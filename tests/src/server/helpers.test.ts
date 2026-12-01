@@ -18,10 +18,10 @@ import {
 // by `tests/setupServer.ts` — a duplicate primary key, and a second connection writing
 // against a held `BEGIN IMMEDIATE` — never fabricated.
 
-const scratch = createScratch({ prefix: 'sqlite-helpers-test-' })
-afterAll(() => scratch.destroy())
-
 describe('wrapError', () => {
+	const scratch = createScratch({ prefix: 'sqlite-helpers-test-' })
+	afterAll(() => scratch.destroy())
+
 	it('maps a real node:sqlite locked-database fault to BUSY through the errcode mask', () => {
 		const wrapped = wrapError(captureNativeBusyError(join(scratch.path, 'busy.db')))
 		expect(wrapped).toBeInstanceOf(SQLiteError)
