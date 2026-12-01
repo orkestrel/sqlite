@@ -3,7 +3,14 @@
 
 import type { SQLiteDatabaseInterface } from '@src/server'
 import type { Matrix, MatrixCase, StateScenario, StateTransition } from '@orkestrel/test'
-import { resolveRoot } from '@orkestrel/test'
+import {
+	appendMatrixConflict,
+	dropMatrixRow,
+	replaceMatrixOutcome,
+	replaceMatrixRow,
+	replaceMatrixWhy,
+	resolveRoot,
+} from '@orkestrel/test'
 import { createScratch, readMatrix } from '@orkestrel/test/server'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -706,70 +713,32 @@ export function buildSQLiteNegativeControls(matrix: Matrix): {
 		throw new Error('SQLite matrix must contain rows to build negative controls')
 	}
 
-	const conflict: Matrix = {
-		...matrix,
-		rows: [
-			...matrix.rows,
-			{
-				...firstRow,
-				id: 'sqlite-999',
-				outcomes: firstRow.outcomes.map((outcome) =>
-					outcome.key === 'to' ? { key: 'to', value: 'disconnected' } : outcome,
-				),
-				why: 'Planted conflict control.',
-			},
-		],
-	}
+	const conflict = replaceMatrixWhy(
+		appendMatrixConflict(matrix, firstRow.id, 'to', 'disconnected'),
+		`${matrix.scope}-999`,
+		'Planted conflict control.',
+	)
 
-	const missingTransition: Matrix = {
-		...matrix,
-		rows: matrix.rows.filter((row) => row.id !== 'sqlite-17'),
-	}
+	const missingTransition = dropMatrixRow(matrix, 'sqlite-17')
 
-	const unreachable: Matrix = {
-		...matrix,
-		rows: matrix.rows.map((row) =>
-			row.id === 'sqlite-17'
-				? {
-						...row,
-						outcomes: row.outcomes.map((outcome) =>
-							outcome.key === 'to' ? { key: 'to', value: 'connected' } : outcome,
-						),
-					}
-				: row,
-		),
-	}
+	const unreachable = replaceMatrixOutcome(matrix, 'sqlite-17', 'to', 'connected')
 
-	const sink: Matrix = {
-		...matrix,
-		rows: matrix.rows.map((row) =>
-			row.checks.some((check) => check.field === 'from' && check.value === 'transacting')
-				? {
-						...row,
-						outcomes: row.outcomes.map((outcome) =>
-							outcome.key === 'to' ? { key: 'to', value: 'transacting' } : outcome,
-						),
-					}
-				: row,
-		),
-	}
+	const sink = matrix.rows
+		.filter((row) =>
+			row.checks.some((check) => check.field === 'from' && check.value === 'transacting'),
+		)
+		.reduce((current, row) => replaceMatrixOutcome(current, row.id, 'to', 'transacting'), matrix)
 
-	const ungroundedProse: Matrix = {
-		...matrix,
-		rows: [
-			...matrix.rows.slice(0, -1),
-			{
-				...lastRow,
-				checks: [{ field: 'from', comparison: 'equals', value: 'transacting' }],
-				why: 'Savepoint executes without checking event.',
-			},
-		],
-	}
+	const ungroundedProse = replaceMatrixWhy(
+		replaceMatrixRow(matrix, lastRow.id, (row) => ({
+			...row,
+			checks: [{ field: 'from', comparison: 'equals', value: 'transacting' }],
+		})),
+		lastRow.id,
+		'Savepoint executes without checking event.',
+	)
 
-	const droppedRow: Matrix = {
-		...matrix,
-		rows: matrix.rows.slice(0, -1),
-	}
+	const droppedRow = dropMatrixRow(matrix, lastRow.id)
 
 	return {
 		conflict,

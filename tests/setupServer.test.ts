@@ -12,6 +12,7 @@ import {
 	captureNativeConstraintError,
 	collectSQLiteCases,
 	createSQLiteScenarioContext,
+	createTestDatabase,
 	lockDatabase,
 	observeSQLiteCase,
 	readSQLiteLifecycleState,
@@ -36,6 +37,21 @@ import {
 describe('setupServer', () => {
 	const scratch = createScratch({ prefix: 'sqlite-setup-server-test-' })
 	afterAll(() => scratch.destroy())
+
+	describe('createTestDatabase', () => {
+		it('opens a connected in-memory database with an empty users table', () => {
+			const db = createTestDatabase()
+			expect(db.connected).toBe(true)
+			expect(db.prepare('SELECT id, name, age FROM users').all()).toEqual([])
+			seedUsers(db)
+			expect(db.prepare('SELECT id FROM users ORDER BY id').all()).toEqual([
+				{ id: 'u1' },
+				{ id: 'u2' },
+				{ id: 'u3' },
+			])
+			db.close()
+		})
+	})
 
 	describe('sqliteErrorCode', () => {
 		it('returns the thrown SQLiteError code', () => {
