@@ -53,7 +53,7 @@ so network-controlled descriptions never enter agent instruction context.
 | `@orkestrel/capture`    | `0.0.21`  | L4    |
 | `@orkestrel/codec`      | `0.0.17`  | L1    |
 | `@orkestrel/console`    | `0.0.26`  | L2    |
-| `@orkestrel/contract`   | `0.0.29`  | L0    |
+| `@orkestrel/contract`   | `0.0.30`  | L0    |
 | `@orkestrel/csv`        | `0.0.20`  | L2    |
 | `@orkestrel/database`   | `0.0.34`  | L2    |
 | `@orkestrel/emitter`    | `0.0.21`  | L1    |
