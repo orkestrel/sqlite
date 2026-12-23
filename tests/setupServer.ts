@@ -3,6 +3,7 @@
 
 import type { SQLiteDatabaseInterface } from '@src/server'
 import type { Matrix, MatrixCase, StateScenario, StateTransition } from '@orkestrel/test'
+import type { StatementSync } from 'node:sqlite'
 import {
 	appendMatrixConflict,
 	dropMatrixRow,
@@ -748,4 +749,57 @@ export function buildSQLiteNegativeControls(matrix: Matrix): {
 		ungroundedProse,
 		droppedRow,
 	}
+}
+
+/**
+ * Builds the recording replacement for `DatabaseSync.prototype.prepare`: it pushes the SQL of
+ * each call, then runs the native method it replaces with the caller's arguments.
+ *
+ * @param original - The native `prepare` method to run after each reading
+ * @param readings - The list that receives the SQL of each call
+ * @returns A method with the native signature
+ */
+export function createPreparePatch(
+	original: DatabaseSync['prepare'],
+	readings: string[],
+): DatabaseSync['prepare'] {
+	return function (
+		this: DatabaseSync,
+		...parameters: Parameters<DatabaseSync['prepare']>
+	): StatementSync {
+		readings.push(parameters[0])
+		return original.apply(this, parameters)
+	}
+}
+
+/**
+ * Reads every statement a run compiles on the real engine: it wraps
+ * `DatabaseSync.prototype.prepare` for the length of `run`, restores the native method after
+ * `run` returns or throws, and returns the SQL of each call.
+ *
+ * @param run - The synchronous calls under measurement
+ * @returns The SQL each native `prepare` call received, in call order
+ *
+ * @remarks
+ * The wrapper runs the native method, so the engine compiles as it does unrecorded. `run` is
+ * synchronous, so no other test's statement reaches the recorder.
+ */
+export function recordStatements(run: () => void): readonly string[] {
+	const readings: string[] = []
+	const original = DatabaseSync.prototype.prepare
+	Object.defineProperty(DatabaseSync.prototype, 'prepare', {
+		value: createPreparePatch(original, readings),
+		configurable: true,
+		writable: true,
+	})
+	try {
+		run()
+	} finally {
+		Object.defineProperty(DatabaseSync.prototype, 'prepare', {
+			value: original,
+			configurable: true,
+			writable: true,
+		})
+	}
+	return readings
 }

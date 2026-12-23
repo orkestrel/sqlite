@@ -2,6 +2,7 @@ import { createSQLiteDatabase, SQLiteError, SQLITE_BUSY, SQLITE_CONSTRAINT } fro
 import { isObject } from '@orkestrel/contract'
 import { createScratch } from '@orkestrel/test/server'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterAll, describe, expect, it } from 'vitest'
 import {
 	applySQLiteMatrixEvent,
@@ -11,12 +12,14 @@ import {
 	captureNativeBusyError,
 	captureNativeConstraintError,
 	collectSQLiteCases,
+	createPreparePatch,
 	createSQLiteScenarioContext,
 	createTestDatabase,
 	lockDatabase,
 	observeSQLiteCase,
 	readSQLiteLifecycleState,
 	readSQLiteMatrix,
+	recordStatements,
 	resolveSQLiteMatrixDirectory,
 	seedUsers,
 	SQLITE_CASE_SPECS,
@@ -210,6 +213,53 @@ describe('setupServer', () => {
 			expect(controls.sink.rows.length).toBe(matrix.rows.length)
 			expect(controls.ungroundedProse.rows.length).toBe(matrix.rows.length)
 			expect(controls.droppedRow.rows.length).toBe(matrix.rows.length - 1)
+		})
+	})
+
+	describe('createPreparePatch', () => {
+		it('records the SQL of each call and returns the statement the native method compiles', () => {
+			const database = new DatabaseSync(':memory:')
+			try {
+				const readings: string[] = []
+				const patch = createPreparePatch(DatabaseSync.prototype.prepare, readings)
+				const statement = patch.call(database, 'SELECT 7 AS n')
+				expect(readings).toEqual(['SELECT 7 AS n'])
+				expect(statement.get()).toEqual({ n: 7 })
+			} finally {
+				database.close()
+			}
+		})
+	})
+
+	describe('recordStatements', () => {
+		it('reads the SQL of each statement a run compiles, and none from a run that compiles none', () => {
+			const database = new DatabaseSync(':memory:')
+			try {
+				const compiled = recordStatements(() => {
+					database.prepare('SELECT 1 AS n')
+					database.prepare('SELECT 2 AS n')
+				})
+				expect(compiled).toEqual(['SELECT 1 AS n', 'SELECT 2 AS n'])
+				expect(recordStatements(() => undefined)).toEqual([])
+			} finally {
+				database.close()
+			}
+		})
+
+		it('restores the native method after a run that returns', () => {
+			const native = DatabaseSync.prototype.prepare
+			recordStatements(() => undefined)
+			expect(DatabaseSync.prototype.prepare).toBe(native)
+		})
+
+		it('restores the native method after a run that throws', () => {
+			const native = DatabaseSync.prototype.prepare
+			expect(() =>
+				recordStatements(() => {
+					throw new Error('boom')
+				}),
+			).toThrow('boom')
+			expect(DatabaseSync.prototype.prepare).toBe(native)
 		})
 	})
 })

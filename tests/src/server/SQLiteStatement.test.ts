@@ -1,9 +1,14 @@
-import type { SQLiteRow } from '@src/server'
+import type { SQLiteRow, SQLiteStatementInterface } from '@src/server'
 import { createSQLiteDatabase } from '@src/server'
 import { createScratch } from '@orkestrel/test/server'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { createTestDatabase, seedUsers, sqliteErrorCode } from '../../setupServer.js'
+import {
+	createTestDatabase,
+	recordStatements,
+	seedUsers,
+	sqliteErrorCode,
+} from '../../setupServer.js'
 
 // SQLiteStatement over a real in-memory database, with no mocks — execute's
 // result shape, positional (`?`) and named (a record) parameter binding, get /
@@ -166,5 +171,41 @@ describe('SQLiteStatement — closed connection', () => {
 		db.close()
 		db.connect()
 		expect(sqliteErrorCode(() => statement.get())).toBe('CLOSED')
+	})
+})
+
+const POINT_READ = 'SELECT name FROM users WHERE id = ?'
+
+const RUNS = [
+	[
+		'execute',
+		'UPDATE users SET age = age + 1 WHERE id = ?',
+		(held: SQLiteStatementInterface) => held.execute(['u1']),
+	],
+	['get', POINT_READ, (held: SQLiteStatementInterface) => held.get(['u1'])],
+	['all', POINT_READ, (held: SQLiteStatementInterface) => held.all(['u1'])],
+	['iterate', POINT_READ, (held: SQLiteStatementInterface) => Array.from(held.iterate(['u1']))],
+] as const
+
+describe('SQLiteStatement — statement reuse', () => {
+	it('compiles one native statement for each prepare call', () => {
+		using db = createTestDatabase()
+		seedUsers(db)
+		const compiled = recordStatements(() => {
+			db.prepare(POINT_READ).get(['u1'])
+			db.prepare(POINT_READ).get(['u1'])
+		})
+		expect(compiled).toEqual([POINT_READ, POINT_READ])
+	})
+
+	it.each(RUNS)('compiles nothing when a held statement runs %s again', (_label, sql, run) => {
+		using db = createTestDatabase()
+		seedUsers(db)
+		const held = db.prepare(sql)
+		const compiled = recordStatements(() => {
+			run(held)
+			run(held)
+		})
+		expect(compiled).toEqual([])
 	})
 })
